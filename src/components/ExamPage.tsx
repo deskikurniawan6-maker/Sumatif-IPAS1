@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Download,
   Loader2,
   Maximize2,
@@ -59,9 +60,13 @@ export default function ExamPage({
     level: number;
     reason: string;
   } | null>(null);
-  const [autoSubmitting, setAutoSubmitting] = useState(false);
+  const [autoSubmitting, setAutoSubmitting] = useState<
+    'violation_limit' | 'timeout' | null
+  >(null);
 
+  const totalDurationSeconds = APP_CONFIG.ALOKASI_WAKTU_MENIT * 60;
   const startTimeRef = useRef(Date.now());
+  const [remainingSeconds, setRemainingSeconds] = useState(totalDurationSeconds);
   const isMountedRef = useRef(true);
   const hasSubmittedRef = useRef(false);
   const hasEnteredFullscreenRef = useRef(false);
@@ -310,7 +315,7 @@ export default function ExamPage({
         hasSubmittedRef.current = true;
         setWarningModal(null);
         setNeedsFullscreen(false);
-        setAutoSubmitting(true);
+        setAutoSubmitting('violation_limit');
         const result = buildResult('violation_limit', nextCount, nextLogs);
         try {
           await gasSyncService.submitExamResult(result);
@@ -325,6 +330,36 @@ export default function ExamPage({
     },
     [buildResult, onFinishExam]
   );
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (hasSubmittedRef.current || !isMountedRef.current) return;
+      const elapsedSec = Math.floor((Date.now() - startTimeRef.current) / 1000);
+      const nextRemaining = Math.max(0, totalDurationSeconds - elapsedSec);
+      setRemainingSeconds(nextRemaining);
+
+      if (nextRemaining <= 0 && !hasSubmittedRef.current) {
+        hasSubmittedRef.current = true;
+        setWarningModal(null);
+        setNeedsFullscreen(false);
+        setShowConfirmModal(false);
+        setAutoSubmitting('timeout');
+        const result = buildResult('normal');
+        result.terminationNote = `Waktu pengerjaan ujian (${APP_CONFIG.ALOKASI_WAKTU}) telah habis. Jawaban dikirim otomatis oleh sistem.`;
+        void (async () => {
+          try {
+            await gasSyncService.submitExamResult(result);
+          } catch {
+            // stored locally
+          }
+          await exitFullscreen();
+          onFinishExam(result);
+        })();
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [totalDurationSeconds, buildResult, onFinishExam]);
 
   useEffect(() => {
     if (!strictSecurityMode) return;
@@ -484,6 +519,13 @@ export default function ExamPage({
   const options =
     currentQuestion?.shuffledOptions || currentQuestion?.options || [];
 
+  const hours = Math.floor(remainingSeconds / 3600);
+  const minutes = Math.floor((remainingSeconds % 3600) / 60);
+  const seconds = remainingSeconds % 60;
+  const formattedCountdown = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  const isCriticalTime = remainingSeconds <= 300;
+  const isLowTime = remainingSeconds > 300 && remainingSeconds <= 600;
+
   return (
     <div
       className="max-w-6xl mx-auto py-6 px-4 sm:px-6 select-none"
@@ -545,7 +587,31 @@ export default function ExamPage({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div
+              id="exam-timer-display"
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-semibold whitespace-nowrap ${
+                isCriticalTime
+                  ? 'bg-rose-50 border-rose-300 text-rose-800'
+                  : isLowTime
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-blue-50 border-blue-200 text-blue-900'
+              }`}
+              title={`Alokasi waktu total: ${APP_CONFIG.ALOKASI_WAKTU}`}
+            >
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>
+                {isCriticalTime
+                  ? 'Waktu Hampir Habis'
+                  : isLowTime
+                    ? 'Sisa Waktu Menipis'
+                    : 'Sisa Waktu'}
+              </span>
+              <span className="font-mono font-extrabold text-sm tabular-nums">
+                {formattedCountdown}
+              </span>
+            </div>
+
             <button
               id="btn-download-questions-pdf"
               type="button"
@@ -1038,7 +1104,9 @@ export default function ExamPage({
           <div className="bg-white rounded-3xl max-w-md w-full p-8 text-center space-y-4">
             <Loader2 className="w-10 h-10 text-rose-600 animate-spin mx-auto" />
             <h3 className="text-lg font-black text-slate-900">
-              Batas Pelanggaran Tercapai — Auto-Submit
+              {autoSubmitting === 'timeout'
+                ? 'Waktu Ujian Habis — Auto-Submit'
+                : 'Batas Pelanggaran Tercapai — Auto-Submit'}
             </h3>
             <p className="text-xs text-slate-600">
               Sistem sedang mengunci jawaban dan menyimpan hasil ujian ke Google Spreadsheet...
